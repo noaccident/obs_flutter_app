@@ -1,0 +1,282 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:http/http.dart' as http;
+import 'package:mime/mime.dart';
+import 'package:crypto/crypto.dart';
+import 'package:xml/xml.dart';
+
+import 'auth/signer.dart';
+import 'exception/obs_exception.dart';
+import 'log/obs_logger.dart';
+import 'model/obs_models.dart';
+import 'obs_configuration.dart';
+
+export 'auth/signer.dart';
+export 'exception/obs_exception.dart';
+export 'log/obs_logger.dart';
+export 'model/obs_models.dart';
+export 'obs_configuration.dart';
+
+class ObsClient {
+  final ObsConfiguration _config;
+  final http.Client _httpClient;
+
+  ObsClient({required ObsConfiguration configuration})
+      : _config = configuration,
+        _httpClient = http.Client();
+
+  void close() {
+    _httpClient.close();
+  }
+
+  Future<void> putObject(
+    String bucketName,
+    String objectKey,
+    dynamic data, {
+    Map<String, String>? metadata,
+  }) async {
+    final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
+    
+    Uint8List bodyBytes;
+    if (data is File) {
+      bodyBytes = await data.readAsBytes();
+    } else if (data is Uint8List) {
+      bodyBytes = data;
+    } else {
+      throw ArgumentError('Data must be a File or Uint8List.');
+    }
+
+    final headers = <String, String>{
+      'Date': V2Signer.getFormattedDate(),
+      'Content-Length': bodyBytes.length.toString(),
+      'Content-Type': lookupMimeType(objectKey)?? 'application/octet-stream',
+      'Content-MD5': base64.encode(md5.convert(bodyBytes).bytes),
+      ...?metadata,
+    };
+
+    headers['Authorization'] = V2Signer.sign(
+      method: 'PUT',
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      headers: headers,
+      bucketName: bucketName,
+      objectKey: objectKey,
+    );
+
+    ObsLogger.logRequest('PUT', uri, headers: headers);
+    
+    final response = await _httpClient.put(uri, headers: headers, body: bodyBytes);
+
+    ObsLogger.logResponse(response.statusCode, headers: response.headers, body: response.body);
+
+    if (response.statusCode >= 300) {
+      throw ObsException.fromXml(response.statusCode, response.body);
+    }
+  }
+
+  Future<ObsObject> getObject(String bucketName, String objectKey) async {
+    final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
+    
+    final headers = {'Date': V2Signer.getFormattedDate()};
+
+    headers['Authorization'] = V2Signer.sign(
+      method: 'GET',
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      headers: headers,
+      bucketName: bucketName,
+      objectKey: objectKey,
+    );
+
+    final request = http.Request('GET', uri)..headers.addAll(headers);
+    ObsLogger.logRequest('GET', uri, headers: headers);
+
+    final streamedResponse = await _httpClient.send(request);
+    ObsLogger.logResponse(streamedResponse.statusCode, headers: streamedResponse.headers);
+
+    if (streamedResponse.statusCode >= 300) {
+      final body = await streamedResponse.stream.bytesToString();
+      throw ObsException.fromXml(streamedResponse.statusCode, body);
+    }
+
+    return ObsObject(metadata: streamedResponse.headers, content: streamedResponse.stream);
+  }
+
+  Future<ObjectListing> listObjects(
+    String bucketName, {
+    String? prefix,
+    String? marker,
+    int maxKeys = 1000,
+  }) async {
+    final queryParams = <String, String>{'max-keys': maxKeys.toString()};
+    if (prefix!= null) queryParams['prefix'] = prefix;
+    if (marker!= null) queryParams['marker'] = marker;
+
+    final uri = Uri.https('$bucketName.${_config.endpoint}', '/')
+      .replace(queryParameters: queryParams);
+    
+    final headers = {'Date': V2Signer.getFormattedDate()};
+
+    headers['Authorization'] = V2Signer.sign(
+      method: 'GET',
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      headers: headers,
+      bucketName: bucketName,
+    );
+
+    ObsLogger.logRequest('GET', uri, headers: headers);
+    
+    final response = await _httpClient.get(uri, headers: headers);
+
+    ObsLogger.logResponse(response.statusCode, headers: response.headers, body: response.body);
+    
+    if (response.statusCode >= 300) {
+      throw ObsException.fromXml(response.statusCode, response.body);
+    }
+
+    return _parseListObjectsResponse(response.body);
+  }
+
+  Future<ObjectMetadata> getObjectMetadata(String bucketName, String objectKey) async {
+    final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
+    
+    final headers = {'Date': V2Signer.getFormattedDate()};
+
+    headers['Authorization'] = V2Signer.sign(
+      method: 'HEAD',
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      headers: headers,
+      bucketName: bucketName,
+      objectKey: objectKey,
+    );
+
+    ObsLogger.logRequest('HEAD', uri, headers: headers);
+    
+    final response = await _httpClient.head(uri, headers: headers);
+
+    ObsLogger.logResponse(response.statusCode, headers: response.headers);
+
+    if (response.statusCode >= 300) {
+      throw ObsException(statusCode: response.statusCode, errorMessage: 'Failed to get object metadata.');
+    }
+
+    return ObjectMetadata(response.headers);
+  }
+
+  Future<void> deleteObject(String bucketName, String objectKey) async {
+    final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
+    
+    final headers = {'Date': V2Signer.getFormattedDate()};
+
+    headers['Authorization'] = V2Signer.sign(
+      method: 'DELETE',
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      headers: headers,
+      bucketName: bucketName,
+      objectKey: objectKey,
+    );
+
+    ObsLogger.logRequest('DELETE', uri, headers: headers);
+
+    final response = await _httpClient.delete(uri, headers: headers);
+
+    ObsLogger.logResponse(response.statusCode, headers: response.headers, body: response.body);
+    
+    if (response.statusCode >= 300) {
+      throw ObsException.fromXml(response.statusCode, response.body);
+    }
+  }
+
+  Future<void> copyObject(
+    String sourceBucket,
+    String sourceKey,
+    String destBucket,
+    String destKey,
+  ) async {
+    final uri = Uri.https('$destBucket.${_config.endpoint}', '/$destKey');
+    
+    final headers = <String, String>{
+      'Date': V2Signer.getFormattedDate(),
+      'x-obs-copy-source': '/$sourceBucket/$sourceKey',
+    };
+
+    headers['Authorization'] = V2Signer.sign(
+      method: 'PUT',
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      headers: headers,
+      bucketName: destBucket,
+      objectKey: destKey,
+    );
+
+    ObsLogger.logRequest('PUT', uri, headers: headers);
+
+    final response = await _httpClient.put(uri, headers: headers);
+
+    ObsLogger.logResponse(response.statusCode, headers: response.headers, body: response.body);
+
+    if (response.statusCode >= 300) {
+      throw ObsException.fromXml(response.statusCode, response.body);
+    }
+  }
+
+  String createSignedUrl(SignedUrlRequest request) {
+    final expires = (DateTime.now().millisecondsSinceEpoch ~/ 1000) + request.expires;
+
+    final signature = V2Signer.signUrl(
+      method: request.method.name,
+      accessKey: _config.accessKey,
+      secretKey: _config.secretKey,
+      bucketName: request.bucketName,
+      objectKey: request.objectKey,
+      expires: expires,
+      headers: request.headers,
+    );
+
+    final queryParams = {
+      'AccessKeyId': _config.accessKey,
+      'Expires': expires.toString(),
+      'Signature': signature,
+      ...?request.queryParams,
+    };
+    final uri = Uri.https('${request.bucketName}.${_config.endpoint}', '/${request.objectKey}')
+      .replace(queryParameters: queryParams);
+        
+    return uri.toString();
+  }
+
+  ObjectListing _parseListObjectsResponse(String xmlBody) {
+    final document = XmlDocument.parse(xmlBody);
+    final result = document.findElements('ListBucketResult').first;
+
+    final bucketName = result.findElements('Name').first.innerText;
+    final prefix = result.findElements('Prefix').firstOrNull?.innerText;
+    final marker = result.findElements('Marker').firstOrNull?.innerText;
+    final maxKeys = int.parse(result.findElements('MaxKeys').first.innerText);
+    final isTruncated = result.findElements('IsTruncated').first.innerText.toLowerCase() == 'true';
+
+    final objects = result.findElements('Contents').map((node) {
+      return ObsObjectSummary(
+        key: node.findElements('Key').first.innerText,
+        lastModified: DateTime.parse(node.findElements('LastModified').first.innerText),
+        eTag: node.findElements('ETag').first.innerText.replaceAll('"', ''),
+        size: int.parse(node.findElements('Size').first.innerText),
+        storageClass: node.findElements('StorageClass').first.innerText,
+      );
+    }).toList();
+
+    return ObjectListing(
+      bucketName: bucketName,
+      prefix: prefix,
+      marker: marker,
+      maxKeys: maxKeys,
+      isTruncated: isTruncated,
+      objects: objects,
+    );
+  }
+}

@@ -1,4 +1,14 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hw_obs/obs_client.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
+
+// Import the main client file from our SDK
 
 void main() {
   runApp(const MyApp());
@@ -7,116 +17,366 @@ void main() {
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'OBS Flutter Demo',
+      // --- 亮色主题 ---
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+        // primarySwatch: Colors.blue, // <-- 删除这一行
+        useMaterial3: true,
+        brightness: Brightness.light,
+        colorSchemeSeed: Colors.blue,
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      // --- 暗色主题 (你的暗色主题写法是正确的) ---
+      darkTheme: ThemeData(
+        brightness: Brightness.dark,
+        colorSchemeSeed: Colors.blue,
+        useMaterial3: true,
+      ),
+      themeMode: ThemeMode.system,
+      home: const ObsDemoPage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class ObsDemoPage extends StatefulWidget {
+  const ObsDemoPage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<ObsDemoPage> createState() => _ObsDemoPageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _ObsDemoPageState extends State<ObsDemoPage> {
+  // --- 1. 配置你的 OBS 信息 ---
+  // !! 警告: 在生产环境中，不要将AK/SK硬编码在代码中。
+  // !! 应该通过安全的方式（例如后端服务器下发临时密钥）获取。
+  final String _bucketName = 'your-bucket-name'; // <-- REPLACE
+  final ObsConfiguration _config = ObsConfiguration(
+    endpoint: 'obs.cn-north-4.myhuaweicloud.com', // <-- REPLACE with your endpoint
+    accessKey: 'YOUR_ACCESS_KEY', // <-- REPLACE
+    secretKey: 'YOUR_SECRET_KEY', // <-- REPLACE
+  );
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
-    });
+  late final ObsClient _obsClient;
+  bool _isLoading = false;
+  String _status = '正在初始化...';
+  List<ObsObjectSummary> _objects = [];
+  
+  @override
+  void initState() {
+    super.initState();
+    _obsClient = ObsClient(configuration: _config);
+    ObsLogger.level = LogLevel.basic; // Enable basic logging for debugging
+    _refreshList();
   }
 
   @override
+  void dispose() {
+    _obsClient.close();
+    super.dispose();
+  }
+
+ // 更新状态并在界面上显示
+  void _updateStatus(String message, {bool isError = false}) {
+    print(message); // 在控制台也打印一份日志
+    setState(() {
+      _status = message;
+    });
+    // 如果有错误，显示一个 SnackBar 提示
+    if (isError && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: Colors.redAccent),
+      );
+    }
+  }
+
+  // 统一的加载状态管理和异常处理
+  Future<void> _runObsOperation(Future<void> Function() operation) async {
+    if (_config.accessKey == 'YOUR_AK' || _bucketName == 'YOUR_BUCKET_NAME') {
+      _updateStatus('请在 main.dart 文件中配置你的 AK/SK、Endpoint 和桶名称！', isError: true);
+      return;
+    }
+    if (_isLoading) return;
+    setState(() {
+      _isLoading = true;
+      _status = '操作执行中...';
+    });
+    try {
+      await operation();
+    } on ObsException catch (e) {
+      _updateStatus(
+        'OBS 操作失败: ${e.errorMessage} (Code: ${e.errorCode}, StatusCode: ${e.statusCode})',
+        isError: true,
+      );
+    } catch (e) {
+      _updateStatus('发生未知错误: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _refreshList() async {
+    await _runObsOperation(() async {
+      _updateStatus('Listing objects...');
+      final result = await _obsClient.listObjects(_bucketName);
+      if (mounted) {
+        setState(() {
+          _objects = result.objects;
+          _objects.sort((a, b) => b.lastModified.compareTo(a.lastModified));
+        });
+      }
+      _updateStatus('List refreshed.');
+    });
+  }
+
+    // 上传一个文本对象
+  Future<void> _uploadObject() async {
+    await _runObsOperation(() async {
+      final objectKey = 'flutter-test-${DateTime.now().millisecondsSinceEpoch}.txt';
+      final content = 'Hello from Flutter! Timestamp: ${DateTime.now()}';
+      final data = Uint8List.fromList(utf8.encode(content));
+      _updateStatus('正在上传对象: $objectKey');
+      await _obsClient.putObject(_bucketName, objectKey, data);
+      _updateStatus('上传成功: $objectKey');
+      await _refreshList(); // 上传后自动刷新列表
+    });
+  }
+
+  Future<void> _downloadObject() async {
+    if (_objects.isEmpty) {
+      _updateStatus('Bucket is empty.');
+      return;
+    }
+    final latestObject = _objects.first;
+    await _runObsOperation(() async {
+      _updateStatus('Downloading: ${latestObject.key}');
+      final obsObject = await _obsClient.getObject(_bucketName, latestObject.key);
+      final tempDir = await getTemporaryDirectory();
+      final savePath = '${tempDir.path}/${p.basename(latestObject.key)}';
+      final file = File(savePath);
+      
+      final sink = file.openWrite();
+      await obsObject.content.pipe(sink); // Stream data directly to the file
+      
+      _updateStatus('Download complete: $savePath');
+    });
+  }
+
+  // 获取第一个对象的元数据
+  Future<void> _getMetadata() async {
+    if (_objects.isEmpty) {
+      _updateStatus('桶内没有对象可供获取元数据', isError: true);
+      return;
+    }
+    final objectKey = _objects.first.key;
+    await _runObsOperation(() async {
+      _updateStatus('正在获取元数据: $objectKey');
+      final metadata = await _obsClient.getObjectMetadata(
+        _bucketName,
+        objectKey,
+      );
+      final metadataString =
+          'ETag: ${metadata.eTag}\n'
+          'Content-Type: ${metadata.contentType}\n'
+          'Size: ${metadata.contentLength} bytes\n'
+          'Last-Modified: ${metadata.lastModified?.toLocal()}';
+      _updateStatus('获取元数据成功:\n$metadataString');
+    });
+  }
+
+    // 复制第一个对象
+  Future<void> _copyObject() async {
+    if (_objects.isEmpty) {
+      _updateStatus('桶内没有对象可供复制', isError: true);
+      return;
+    }
+    final sourceKey = _objects.first.key;
+    final destinationKey = 'copy-of-$sourceKey';
+    await _runObsOperation(() async {
+      _updateStatus('正在复制对象: $sourceKey -> $destinationKey');
+      await _obsClient.copyObject(_bucketName,sourceKey, _bucketName,destinationKey,
+      );
+      _updateStatus('复制成功!');
+      await _refreshList(); // 复制后刷新列表
+    });
+  }
+
+  // 删除第一个对象
+  Future<void> _deleteObject() async {
+    if (_objects.isEmpty) {
+      _updateStatus('桶内没有对象可供删除', isError: true);
+      return;
+    }
+    final objectKey = _objects.first.key;
+    await _runObsOperation(() async {
+      _updateStatus('正在删除对象: $objectKey');
+      await _obsClient.deleteObject(_bucketName, objectKey);
+      _updateStatus('删除成功: $objectKey');
+      await _refreshList(); // 删除后自动刷新列表
+    });
+  }
+
+  Future<void> _uploadFile() async {
+    final result = await FilePicker.platform.pickFiles();
+    if (result!= null) {
+      final file = File(result.files.single.path!);
+      final objectKey = 'flutter-upload/${p.basename(file.path)}';
+      
+      await _runObsOperation(() async {
+        _updateStatus('Uploading: $objectKey');
+        await _obsClient.putObject(_bucketName, objectKey, file);
+        _updateStatus('Upload successful!');
+        await _refreshList();
+      });
+    }
+  }
+
+// 为第一个对象创建授权下载URL
+  Future<void> _createSignedUrl() async {
+    if (_objects.isEmpty) {
+      _updateStatus('桶内没有对象可供创建URL', isError: true);
+      return;
+    }
+    final objectKey = _objects.first.key;
+    await _runObsOperation(() async {
+      _updateStatus('正在生成授权URL: $objectKey');
+      final signedUrlRequest = SignedUrlRequest(
+        method: SignedUrlMethod.GET,
+        bucketName: _bucketName, 
+        objectKey: objectKey
+      );
+      final url = _obsClient.createSignedUrl(signedUrlRequest);
+      _updateStatus('授权URL已生成并复制到剪贴板 (有效期1小时)');
+      // 将URL复制到剪贴板，方便测试
+      await Clipboard.setData(ClipboardData(text: url));
+      print('Signed URL: $url');
+    });
+  }
+
+  // --- 4. 构建界面 ---
+  @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
       appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+        title: const Text('OBS Flutter Demo'),
+        actions: [
+          // 添加 一个刷新按钮
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _isLoading ? null : _refreshList,
+          ),
+        ],
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+      body: Column(
+        children: <Widget>[
+          // 操作按钮区域
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
+            child: Wrap(
+              spacing: 8.0, // 按钮之间的水平间距
+              runSpacing: 4.0, // 按钮之间的垂直间距
+              alignment: WrapAlignment.center,
+              children: <Widget>[
+                ElevatedButton(
+                  onPressed: _isLoading ? null : _uploadObject,
+                  child: const Text('上传对象'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  onPressed: _isLoading ? null : _uploadFile,
+                  child: Text(
+                    '上传文件',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onError,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: _isLoading ? null : _downloadObject,
+                  child: const Text('下载对象'),
+                ),
+                ElevatedButton(
+                  onPressed: _isLoading ? null : _getMetadata,
+                  child: const Text('获取元数据'),
+                ),
+                ElevatedButton(
+                  onPressed: _isLoading ? null : _copyObject,
+                  child: const Text('复制对象'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  onPressed: _isLoading ? null : _deleteObject,
+                  child: Text(
+                    '删除对象',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onError,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.orange,
+                    foregroundColor: Colors.black,
+                  ),
+                  onPressed: _isLoading ? null : _createSignedUrl,
+                  child: const Text('生成授权URL'),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+          // 状态显示文本
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 16.0,
+              vertical: 8.0,
+            ),
+            child: Text(_status, textAlign: TextAlign.center),
+          ),
+          // 加载指示器
+          if (_isLoading) const LinearProgressIndicator(),
+          const Divider(),
+          // 对象列表
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: _refreshList,
+              child: _objects.isEmpty && !_isLoading
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16.0),
+                        child: Text(
+                          _status.contains('失败') || _status.contains('错误')
+                              ? '获取列表失败，请检查配置或网络后下拉刷新'
+                              : '桶内是空的，点击上方按钮上传对象，或下拉刷新列表',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: _objects.length,
+                      itemBuilder: (context, index) {
+                        final obj = _objects[index];
+                        return ListTile(
+                          leading: const Icon(Icons.insert_drive_file_outlined),
+                          title: Text(obj.key),
+                          subtitle: Text(
+                            '大小: ${(obj.size / 1024).toStringAsFixed(2)} KB  |  修改时间: ${obj.lastModified.toLocal()}',
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ),
+        ],
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ), // This trailing comma makes auto-formatting nicer for build methods.
     );
   }
 }
