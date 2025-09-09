@@ -1,3 +1,5 @@
 library flutter_hw_obs;
 
-export 'package:flutter_hw_obs/flutter_hw_obs.dart';
+export 'obs_client.dart';
+export 'obs_configuration.dart';
+export 'flutter_hw_obs.dart';

@@ -1,9 +1,10 @@
 import 'dart:async';
+import 'package:http/http.dart' as http;
 import 'dart:io';
 
 class ObsObject {
   final Map<String, String> metadata;
-  final Stream<List<int>> content;
+  final http.ByteStream content;
   ObsObject({required this.metadata, required this.content});
   int? get contentLength => int.tryParse(metadata['content-length']?? '');
   String? get eTag => metadata['etag'];

@@ -56,13 +56,17 @@ class ObsClient {
       ...?metadata,
     };
 
+    if (_config.securityToken != "") {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
+
     headers['Authorization'] = V2Signer.sign(
       method: 'PUT',
       accessKey: _config.accessKey,
       secretKey: _config.secretKey,
       headers: headers,
       bucketName: bucketName,
-      objectKey: objectKey,
+      objectKey: uri.path.substring(1),
     );
 
     ObsLogger.logRequest('PUT', uri, headers: headers);
@@ -81,13 +85,17 @@ class ObsClient {
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
+    if (_config.securityToken != "") {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
+
     headers['Authorization'] = V2Signer.sign(
       method: 'GET',
       accessKey: _config.accessKey,
       secretKey: _config.secretKey,
       headers: headers,
       bucketName: bucketName,
-      objectKey: objectKey,
+      objectKey: uri.path.substring(1),
     );
 
     final request = http.Request('GET', uri)..headers.addAll(headers);
@@ -119,6 +127,10 @@ class ObsClient {
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
+    if (_config.securityToken != "") {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
+
     headers['Authorization'] = V2Signer.sign(
       method: 'GET',
       accessKey: _config.accessKey,
@@ -134,6 +146,7 @@ class ObsClient {
     ObsLogger.logResponse(response.statusCode, headers: response.headers, body: response.body);
     
     if (response.statusCode >= 300) {
+      print(response.body);
       throw ObsException.fromXml(response.statusCode, response.body);
     }
 
@@ -145,13 +158,17 @@ class ObsClient {
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
+    if (_config.securityToken != "") {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
+
     headers['Authorization'] = V2Signer.sign(
       method: 'HEAD',
       accessKey: _config.accessKey,
       secretKey: _config.secretKey,
       headers: headers,
       bucketName: bucketName,
-      objectKey: objectKey,
+      objectKey: uri.path.substring(1),
     );
 
     ObsLogger.logRequest('HEAD', uri, headers: headers);
@@ -172,13 +189,17 @@ class ObsClient {
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
+    if (_config.securityToken != "") {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
+
     headers['Authorization'] = V2Signer.sign(
       method: 'DELETE',
       accessKey: _config.accessKey,
       secretKey: _config.secretKey,
       headers: headers,
       bucketName: bucketName,
-      objectKey: objectKey,
+      objectKey: uri.path.substring(1),
     );
 
     ObsLogger.logRequest('DELETE', uri, headers: headers);
@@ -199,11 +220,15 @@ class ObsClient {
     String destKey,
   ) async {
     final uri = Uri.https('$destBucket.${_config.endpoint}', '/$destKey');
-    
+    final _sourceKey = Uri.https('$sourceBucket.${_config.endpoint}', '/$sourceKey').path.substring(1);
     final headers = <String, String>{
       'Date': V2Signer.getFormattedDate(),
-      'x-obs-copy-source': '/$sourceBucket/$sourceKey',
+      'x-obs-copy-source': '/$sourceBucket/$_sourceKey',
     };
+
+    if (_config.securityToken != "") {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
 
     headers['Authorization'] = V2Signer.sign(
       method: 'PUT',
@@ -211,7 +236,7 @@ class ObsClient {
       secretKey: _config.secretKey,
       headers: headers,
       bucketName: destBucket,
-      objectKey: destKey,
+      objectKey: uri.path.substring(1),
     );
 
     ObsLogger.logRequest('PUT', uri, headers: headers);
@@ -228,15 +253,19 @@ class ObsClient {
   String createSignedUrl(SignedUrlRequest request) {
     final expires = (DateTime.now().millisecondsSinceEpoch ~/ 1000) + request.expires;
 
+    final uri = Uri.https('${request.bucketName}.${_config.endpoint}', '/${request.objectKey}');
+
     final signature = V2Signer.signUrl(
       method: request.method.name,
       accessKey: _config.accessKey,
       secretKey: _config.secretKey,
+      securityToken: _config.securityToken,
       bucketName: request.bucketName,
-      objectKey: request.objectKey,
+      objectKey: uri.path.substring(1),
       expires: expires,
       headers: request.headers,
     );
+
 
     final queryParams = {
       'AccessKeyId': _config.accessKey,
@@ -244,10 +273,12 @@ class ObsClient {
       'Signature': signature,
       ...?request.queryParams,
     };
-    final uri = Uri.https('${request.bucketName}.${_config.endpoint}', '/${request.objectKey}')
-      .replace(queryParameters: queryParams);
-        
-    return uri.toString();
+
+    if (_config.securityToken != "") {
+      queryParams.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    }
+
+    return uri.replace(queryParameters: queryParams).toString();
   }
 
   ObjectListing _parseListObjectsResponse(String xmlBody) {
