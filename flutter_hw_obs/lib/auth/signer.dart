@@ -25,8 +25,6 @@ class V2Signer {
         '$canonicalizedHeaders'
         '$canonicalizedResource';
         
-    print('stringToSign: ${stringToSign}');
-    
     final hmacSha1 = Hmac(sha1, utf8.encode(secretKey));
     final digest = hmacSha1.convert(utf8.encode(stringToSign));
     final signature = base64.encode(digest.bytes);
@@ -38,18 +36,23 @@ class V2Signer {
     required String method,
     required String accessKey,
     required String secretKey,
-    required String securityToken,
+    String? securityToken,
     required String bucketName,
     required String objectKey,
     required int expires,
     Map<String, String>? headers,
   }) {
+    String? subResource;
+    if (securityToken != null && securityToken.isNotEmpty) {
+      subResource = "?x-obs-security-token=" + securityToken;
+    }
+
     final stringToSign = '$method\n'
         '\n'
         '\n'
         '$expires\n'
         '${_buildCanonicalizedHeaders(headers?? {})}'
-        '${_buildCanonicalizedResource(bucketName, objectKey, "?x-obs-security-token="+securityToken)}';
+        '${_buildCanonicalizedResource(bucketName, objectKey, subResource)}';
 
     final hmacSha1 = Hmac(sha1, utf8.encode(secretKey));
     final digest = hmacSha1.convert(utf8.encode(stringToSign));

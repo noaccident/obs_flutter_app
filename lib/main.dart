@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hw_obs/model/response/list_object_response.dart';
 import 'package:flutter_hw_obs/obs_client.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
@@ -51,17 +51,18 @@ class _ObsDemoPageState extends State<ObsDemoPage> {
   // --- 1. 配置你的 OBS 信息 ---
   // !! 警告: 在生产环境中，不要将AK/SK硬编码在代码中。
   // !! 应该通过安全的方式（例如后端服务器下发临时密钥）获取。
-  final String _bucketName = 'your-bucket-name'; // <-- REPLACE
+  final String _bucketName = 'public-read'; // <-- REPLACE
   final ObsConfiguration _config = ObsConfiguration(
     endpoint: 'obs.cn-north-4.myhuaweicloud.com', // <-- REPLACE with your endpoint
-    accessKey: 'YOUR_ACCESS_KEY', // <-- REPLACE
-    secretKey: 'YOUR_SECRET_KEY', // <-- REPLACE
+    accessKey: 'HST3WRR8AX7ULHLEC9XO', // <-- REPLACE
+    secretKey: 'GwZ6Dm2JHK8svA8xBkySpkduM2Rbfb28VgQWLQjF', // <-- REPLACE
+    securityToken: "ggpjbi1ub3J0aC00T3Z7ImFjY2VzcyI6IkhTVDNXUlI4QVg3VUxITEVDOVhPIiwiaXNzdWVkX2F0IjoxNzU3NTM1MDY1ODU2LCJtZXRob2RzIjpbInRva2VuIl0sInJvbGUiOltdLCJyb2xldGFnZXMiOltdLCJ0aW1lb3V0X2F0IjoxNzU3NTM4NjY1ODU2LCJ1c2VyIjp7ImRvbWFpbiI6eyJpZCI6IjA5ZTRkYjE0NTcwMDI2ZGMwZjM3YzAxZDIxYjc0NjYwIiwibmFtZSI6Im5vYWNjaWRlbnQifSwiaWQiOiIwOWU0ZGIxNTJlMDBmNTlhMWY1YWMwMWQ2MGI0NDY3MSIsIm5hbWUiOiJub2FjY2lkZW50IiwicGFzc3dvcmRfZXhwaXJlc19hdCI6IiIsInVzZXJfdHlwZSI6MTd9fY7CQNw7RdRQ4K8OZ84ay1zbcj8r1OlF53Zw8Pny7l2ZsiccqFtYSr9bJICJ841HjoVOkHDnjqtcfruHYT5XbRapc6XOhnTZLo4rmQn5PceMKqcTEYWXbH_WfYi-YnpdwAY44Ypq0KVo8J2UZmbP39JXGOZJXqqKN7o_5peM2Ufd9lBBuS13R1FqgqB_BwoBFWOgrHiUTo9sFXn4y-oiEP6uyDPn8Z-4eGq3r3pUBN_yN_E9nvyJDjiFvQ9fWdf3ToYkTbXB6pcA6kTV5nVKn-LuQUZDAfdY7BybADJP0aTa83w84EXWAgBHEfzY3Dtu6eWAhdtd1JeqKXbLkII7H8c=", // <-- Optional, only if using temporary credentials
   );
 
   late final ObsClient _obsClient;
   bool _isLoading = false;
   String _status = '正在初始化...';
-  List<ObsObjectSummary> _objects = [];
+  List<ObsObject> _objects = [];
   
   @override
   void initState() {
@@ -161,7 +162,7 @@ class _ObsDemoPageState extends State<ObsDemoPage> {
       final file = File(savePath);
       
       final sink = file.openWrite();
-      await obsObject.content.pipe(sink); // Stream data directly to the file
+      await obsObject.body.pipe(sink); // Stream data directly to the file
       
       _updateStatus('Download complete: $savePath');
     });
@@ -181,7 +182,7 @@ class _ObsDemoPageState extends State<ObsDemoPage> {
         objectKey,
       );
       final metadataString =
-          'ETag: ${metadata.eTag}\n'
+          'ETag: ${metadata.etag}\n'
           'Content-Type: ${metadata.contentType}\n'
           'Size: ${metadata.contentLength} bytes\n'
           'Last-Modified: ${metadata.lastModified?.toLocal()}';

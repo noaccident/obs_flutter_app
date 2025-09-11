@@ -37,6 +37,8 @@ dependencies:
 
   flutter_hw_obs:
     path: ./flutter_hw_obs
+  file_picker: ^10.3.2
+  path_provider: ^2.1.5
 
 dev_dependencies:
   flutter_test:

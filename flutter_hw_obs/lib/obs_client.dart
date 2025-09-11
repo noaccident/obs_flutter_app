@@ -2,6 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter_hw_obs/model/response/copy_object_response.dart';
+import 'package:flutter_hw_obs/model/response/delete_object_response.dart';
+import 'package:flutter_hw_obs/model/response/get_object_metadata_response.dart';
+import 'package:flutter_hw_obs/model/response/get_object_response.dart';
+import 'package:flutter_hw_obs/model/response/list_object_response.dart';
+import 'package:flutter_hw_obs/model/response/put_object_response.dart';
 import 'package:http/http.dart' as http;
 import 'package:mime/mime.dart';
 import 'package:crypto/crypto.dart';
@@ -31,7 +37,7 @@ class ObsClient {
     _httpClient.close();
   }
 
-  Future<void> putObject(
+  Future<PutObjectResponse> putObject(
     String bucketName,
     String objectKey,
     dynamic data, {
@@ -56,8 +62,8 @@ class ObsClient {
       ...?metadata,
     };
 
-    if (_config.securityToken != "") {
-      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!=null && _config.securityToken!.isNotEmpty) {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     headers['Authorization'] = V2Signer.sign(
@@ -78,15 +84,21 @@ class ObsClient {
     if (response.statusCode >= 300) {
       throw ObsException.fromXml(response.statusCode, response.body);
     }
+
+    return PutObjectResponse.fromResponse(
+      statusCode: response.statusCode,
+      headers: response.headers,
+      statusMessage: response.reasonPhrase,
+    );
   }
 
-  Future<ObsObject> getObject(String bucketName, String objectKey) async {
+  Future<GetObjectResponse> getObject(String bucketName, String objectKey) async {
     final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
-    if (_config.securityToken != "") {
-      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!=null && _config.securityToken!.isNotEmpty) {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     headers['Authorization'] = V2Signer.sign(
@@ -109,10 +121,15 @@ class ObsClient {
       throw ObsException.fromXml(streamedResponse.statusCode, body);
     }
 
-    return ObsObject(metadata: streamedResponse.headers, content: streamedResponse.stream);
+    return GetObjectResponse(
+      statusCode: streamedResponse.statusCode,
+      headers: streamedResponse.headers,
+      body: streamedResponse.stream,
+      statusMessage: streamedResponse.reasonPhrase,
+    );
   }
 
-  Future<ObjectListing> listObjects(
+  Future<ListObjectsResponse> listObjects(
     String bucketName, {
     String? prefix,
     String? marker,
@@ -127,8 +144,8 @@ class ObsClient {
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
-    if (_config.securityToken != "") {
-      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!=null && _config.securityToken!.isNotEmpty) {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     headers['Authorization'] = V2Signer.sign(
@@ -146,20 +163,25 @@ class ObsClient {
     ObsLogger.logResponse(response.statusCode, headers: response.headers, body: response.body);
     
     if (response.statusCode >= 300) {
-      print(response.body);
       throw ObsException.fromXml(response.statusCode, response.body);
     }
 
-    return _parseListObjectsResponse(response.body);
+    final parsedDto = parseListObjectsXml(response.body);
+
+    return ListObjectsResponse.fromResponse(
+      statusCode: response.statusCode,
+      headers: response.headers,
+      parsedDto: parsedDto,
+    );
   }
 
-  Future<ObjectMetadata> getObjectMetadata(String bucketName, String objectKey) async {
+  Future<GetObjectMetadataResponse> getObjectMetadata(String bucketName, String objectKey) async {
     final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
-    if (_config.securityToken != "") {
-      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!=null && _config.securityToken!.isNotEmpty) {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     headers['Authorization'] = V2Signer.sign(
@@ -181,16 +203,20 @@ class ObsClient {
       throw ObsException(statusCode: response.statusCode, errorMessage: 'Failed to get object metadata.');
     }
 
-    return ObjectMetadata(response.headers);
+    return GetObjectMetadataResponse.fromResponse(
+      statusCode: response.statusCode,
+      headers: response.headers,
+      statusMessage: response.reasonPhrase,
+    );
   }
 
-  Future<void> deleteObject(String bucketName, String objectKey) async {
+  Future<DeleteObjectResponse> deleteObject(String bucketName, String objectKey) async {
     final uri = Uri.https('$bucketName.${_config.endpoint}', '/$objectKey');
     
     final headers = {'Date': V2Signer.getFormattedDate()};
 
-    if (_config.securityToken != "") {
-      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!=null && _config.securityToken!.isNotEmpty) {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     headers['Authorization'] = V2Signer.sign(
@@ -211,9 +237,15 @@ class ObsClient {
     if (response.statusCode >= 300) {
       throw ObsException.fromXml(response.statusCode, response.body);
     }
+
+    return DeleteObjectResponse.fromResponse(
+      statusCode: response.statusCode,
+      headers: response.headers,
+      statusMessage: response.reasonPhrase,
+    );
   }
 
-  Future<void> copyObject(
+  Future<CopyObjectResponse> copyObject(
     String sourceBucket,
     String sourceKey,
     String destBucket,
@@ -226,8 +258,8 @@ class ObsClient {
       'x-obs-copy-source': '/$sourceBucket/$_sourceKey',
     };
 
-    if (_config.securityToken != "") {
-      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!=null && _config.securityToken!.isNotEmpty) {
+      headers.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     headers['Authorization'] = V2Signer.sign(
@@ -248,6 +280,12 @@ class ObsClient {
     if (response.statusCode >= 300) {
       throw ObsException.fromXml(response.statusCode, response.body);
     }
+
+    return CopyObjectResponse.fromResponse(
+      statusCode: response.statusCode,
+      headers: response.headers,
+      statusMessage: response.reasonPhrase,
+    );
   }
 
   String createSignedUrl(SignedUrlRequest request) {
@@ -274,40 +312,11 @@ class ObsClient {
       ...?request.queryParams,
     };
 
-    if (_config.securityToken != "") {
-      queryParams.putIfAbsent("x-obs-security-token", () => _config.securityToken);
+    if (_config.securityToken!.isNotEmpty) {
+      queryParams.putIfAbsent("x-obs-security-token", () => _config.securityToken ?? "");
     }
 
     return uri.replace(queryParameters: queryParams).toString();
   }
 
-  ObjectListing _parseListObjectsResponse(String xmlBody) {
-    final document = XmlDocument.parse(xmlBody);
-    final result = document.findElements('ListBucketResult').first;
-
-    final bucketName = result.findElements('Name').first.innerText;
-    final prefix = result.findElements('Prefix').firstOrNull?.innerText;
-    final marker = result.findElements('Marker').firstOrNull?.innerText;
-    final maxKeys = int.parse(result.findElements('MaxKeys').first.innerText);
-    final isTruncated = result.findElements('IsTruncated').first.innerText.toLowerCase() == 'true';
-
-    final objects = result.findElements('Contents').map((node) {
-      return ObsObjectSummary(
-        key: node.findElements('Key').first.innerText,
-        lastModified: DateTime.parse(node.findElements('LastModified').first.innerText),
-        eTag: node.findElements('ETag').first.innerText.replaceAll('"', ''),
-        size: int.parse(node.findElements('Size').first.innerText),
-        storageClass: node.findElements('StorageClass').first.innerText,
-      );
-    }).toList();
-
-    return ObjectListing(
-      bucketName: bucketName,
-      prefix: prefix,
-      marker: marker,
-      maxKeys: maxKeys,
-      isTruncated: isTruncated,
-      objects: objects,
-    );
-  }
 }
